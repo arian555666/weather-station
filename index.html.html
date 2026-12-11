@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather Monitoring Station</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page: #101827;
+  --card: #1c293b;
+  --track: #29384b;
+  --muted: #aab7c8;
+  --green: #39d98a;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 28px 18px 36px;
+  background: var(--page); color: #fff;
+  font-family: Arial, Helvetica, sans-serif;
+}
+header { text-align: center; margin: 0 auto 24px; }
+h1 { font-size: clamp(23px, 4vw, 30px); margin: 0 0 8px; }
+#connection { color: var(--green); font-size: 13px; }
+#updated { color: var(--muted); font-size: 12px; margin-top: 7px; }
+.grid {
+  width: min(1010px, 100%); margin: 0 auto;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 16px;
+}
+.card {
+  min-height: 230px; padding: 22px 12px 18px;
+  border-radius: 17px; background: var(--card); text-align: center;
+}
+.card h2 { font-size: 16px; margin: 2px 0 12px; }
+.gauge {
+  width: 136px; height: 136px; border-radius: 50%;
+  margin: 0 auto 10px; display: grid; place-items: center;
+  background: conic-gradient(var(--accent) 0deg, var(--track) 0deg);
+}
+.gauge-inner {
+  width: 110px; height: 110px; border-radius: 50%;
+  background: var(--card); display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+}
+.value { font-size: 24px; font-weight: 700; }
+.unit { color: var(--muted); font-size: 12px; margin-top: 5px; }
+#gasStatus { min-height: 18px; font-size: 13px; }
+.warning { color: #ff7373; }
+.normal { color: var(--green); }
+.rain-card {
+  width: min(1010px, 100%); margin: 18px auto 0; padding: 22px;
+  border-radius: 17px; background: var(--card); text-align: center;
+}
+.rain-card h2 { font-size: 16px; margin: 0 0 14px; }
+#rain { font-size: 21px; font-weight: 700; }
+footer {
+  text-align: center; color: #8998aa; font-size: 12px;
+  margin: 22px auto 0; line-height: 1.6;
+}
+@media (max-width: 420px) {
+  body { padding: 22px 12px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .card { min-height: 205px; padding: 17px 6px; }
+  .gauge { width: 118px; height: 118px; }
+  .gauge-inner { width: 96px; height: 96px; }
+  .value { font-size: 21px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Weather Monitoring Station</h1>
+  <div id="connection">CONNECTING TO CLOUD...</div>
+  <div id="updated">Waiting for ThingSpeak data</div>
+</header>
+
+<main>
+  <section class="grid">
+    <article class="card">
+      <h2>Temperature</h2>
+      <div class="gauge" id="gTemp" style="--accent:#f59e0b">
+        <div class="gauge-inner"><div class="value" id="temp">--</div><div class="unit">°C</div></div>
+      </div>
+    </article>
+    <article class="card">
+      <h2>Humidity</h2>
+      <div class="gauge" id="gHumidity" style="--accent:#38bdf8">
+        <div class="gauge-inner"><div class="value" id="humidity">--</div><div class="unit">%</div></div>
+      </div>
+    </article>
+    <article class="card">
+      <h2>Pressure</h2>
+      <div class="gauge" id="gPressure" style="--accent:#a78bfa">
+        <div class="gauge-inner"><div class="value" id="pressure">--</div><div class="unit">hPa</div></div>
+      </div>
+    </article>
+    <article class="card">
+      <h2>Altitude</h2>
+      <div class="gauge" id="gAltitude" style="--accent:#34d399">
+        <div class="gauge-inner"><div class="value" id="altitude">--</div><div class="unit">meters</div></div>
+      </div>
+    </article>
+    <article class="card">
+      <h2>Air Sensor</h2>
+      <div class="gauge" id="gGas" style="--accent:#22c55e">
+        <div class="gauge-inner"><div class="value" id="gas">--</div><div class="unit">Raw ADC</div></div>
+      </div>
+      <div id="gasStatus">Waiting for reading</div>
+    </article>
+  </section>
+
+  <section class="rain-card">
+    <h2>Rain Detection</h2>
+    <div id="rain">--</div>
+  </section>
+</main>
+
+<footer>
+  ESP8266 Weather Station · Hourly cloud records via ThingSpeak<br>
+  MQ135 displays an experimental raw sensor reading, not a certified gas-safety measurement.
+</footer>
+
+<script>
+const CHANNEL_ID = "3617729";
+const GAS_WARNING_LEVEL = 600;
+const UPDATE_INTERVAL_MS = 30000;
+
+function setGauge(id, value, min, max) {
+  const fraction = Math.max(0, Math.min(1, (value - min) / (max - min)));
+  const angle = fraction * 360;
+  const gauge = document.getElementById(id);
+  const accent = getComputedStyle(gauge).getPropertyValue("--accent").trim();
+  gauge.style.background =
+    `conic-gradient(${accent} ${angle}deg, var(--track) ${angle}deg)`;
+}
+
+function showNumber(id, value, digits) {
+  const number = Number(value);
+  document.getElementById(id).textContent =
+    Number.isFinite(number) ? number.toFixed(digits) : "--";
+}
+
+async function updateDashboard() {
+  const connection = document.getElementById("connection");
+  try {
+    const url = `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds/last.json`;
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+
+    const fields = [
+      data.field1, data.field2, data.field3, data.field4,
+      data.field5, data.field6, data.field7
+    ];
+    if (fields.every(value => value === null || value === undefined || value === "")) {
+      throw new Error("No channel readings yet");
+    }
+
+    const temp = Number(data.field1);
+    const humidity = Number(data.field2);
+    const pressure = Number(data.field3);
+    const altitude = Number(data.field4);
+    const gas = Number(data.field5);
+    const rainDetected = Number(data.field7) === 1;
+
+    showNumber("temp", data.field1, 1);
+    showNumber("humidity", data.field2, 0);
+    showNumber("pressure", data.field3, 1);
+    showNumber("altitude", data.field4, 1);
+    showNumber("gas", data.field5, 0);
+
+    if (Number.isFinite(temp)) setGauge("gTemp", temp, 0, 60);
+    if (Number.isFinite(humidity)) setGauge("gHumidity", humidity, 0, 100);
+    if (Number.isFinite(pressure)) setGauge("gPressure", pressure, 800, 1100);
+    if (Number.isFinite(altitude)) setGauge("gAltitude", altitude, 0, 3000);
+    if (Number.isFinite(gas)) setGauge("gGas", gas, 0, 1023);
+
+    const gasStatus = document.getElementById("gasStatus");
+    if (Number.isFinite(gas) && gas >= GAS_WARNING_LEVEL) {
+      gasStatus.textContent = "High sensor reading";
+      gasStatus.className = "warning";
+    } else {
+      gasStatus.textContent = "Normal sensor reading";
+      gasStatus.className = "normal";
+    }
+
+    document.getElementById("rain").textContent =
+      rainDetected ? "RAIN DETECTED" : "NO RAIN";
+
+    const timestamp = data.created_at ? new Date(data.created_at) : null;
+    document.getElementById("updated").textContent =
+      timestamp && !isNaN(timestamp)
+        ? "Last cloud record: " + timestamp.toLocaleString()
+        : "Latest cloud record loaded";
+
+    connection.textContent = "CONNECTED TO THINGSPEAK";
+    connection.style.color = "var(--green)";
+  } catch (error) {
+    connection.textContent = "CLOUD DATA UNAVAILABLE";
+    connection.style.color = "#ff7373";
+    document.getElementById("updated").textContent = error.message;
+  }
+}
+
+updateDashboard();
+setInterval(updateDashboard, UPDATE_INTERVAL_MS);
+</script>
+</body>
+</html>
