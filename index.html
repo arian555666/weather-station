@@ -74,6 +74,15 @@ h1 { font-size: clamp(23px, 4vw, 30px); margin: 0 0 8px; }
 }
 .rain-card h2 { font-size: 16px; margin: 0 0 14px; }
 #rain { font-size: 21px; font-weight: 700; }
+.rain-history { margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(170,183,200,0.18); }
+.rain-history h3 { margin: 0 0 12px; text-align: center; font-size: 14px; color: var(--muted); }
+#rainTimes { display: grid; gap: 8px; }
+.rain-event {
+  display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 10px; background: rgba(56,189,248,0.08);
+  color: #dbeafe; font-size: 14px;
+}
+.rain-empty { color: var(--muted); text-align: center; font-size: 13px; }
 footer {
   text-align: center; color: #8998aa; font-size: 12px;
   margin: 22px auto 0; line-height: 1.6;
@@ -139,6 +148,10 @@ footer {
   <section class="rain-card">
     <h2>Rain Detection</h2>
     <div id="rain">--</div>
+    <div class="rain-history">
+      <h3>Today's Rain Detection Times</h3>
+      <div id="rainTimes"><div class="rain-empty">Loading rain history...</div></div>
+    </div>
   </section>
 
   <section class="stats">
@@ -275,6 +288,55 @@ async function updateTemperatureChart() {
   }
 }
 
+function formatDhakaTime(date) {
+  return date.toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Dhaka", hour: "numeric", minute: "2-digit", hour12: true
+  });
+}
+
+function renderRainTimes(feeds) {
+  const container = document.getElementById("rainTimes");
+  const todayKey = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const rainy = (feeds || []).filter(feed => {
+    const rain = Number(feed.field7) === 1;
+    return rain && bangladeshDateKey(feed.created_at) === todayKey &&
+      !Number.isNaN(new Date(feed.created_at).getTime());
+  }).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+
+  if (!rainy.length) {
+    container.innerHTML = '<div class="rain-empty">No rain detected today.</div>';
+    return;
+  }
+
+  // Each rain=1 record represents rain detected at some point in that 5-minute sample bucket.
+  // Merge nearby rainy uploads into one event window; displayed times are approximate upload times.
+  const events = [];
+  for (const feed of rainy) {
+    const time = new Date(feed.created_at);
+    const last = events[events.length - 1];
+    if (last && time - last.end <= 10 * 60 * 1000) {
+      last.end = time;
+      last.samples++;
+    } else {
+      events.push({ start: time, end: time, samples: 1 });
+    }
+  }
+
+  container.replaceChildren();
+  for (const event of events.slice().reverse()) {
+    const row = document.createElement("div");
+    row.className = "rain-event";
+    const label = document.createElement("strong");
+    label.textContent = event.start.getTime() === event.end.getTime()
+      ? formatDhakaTime(event.start)
+      : `${formatDhakaTime(event.start)} – ${formatDhakaTime(event.end)}`;
+    const detail = document.createElement("span");
+    detail.textContent = `${event.samples} five-minute ${event.samples === 1 ? "record" : "records"}`;
+    row.append(label, detail);
+    container.append(row);
+  }
+}
+
 function displayStat(id, value, suffix, digits) {
   document.getElementById(id).textContent =
     Number.isFinite(value) ? value.toFixed(digits) + suffix : "--";
@@ -334,7 +396,9 @@ async function updateDashboard() {
 
     // Compute extrema from today's records using Bangladesh local date (UTC+6).
     const todayKey = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const todayFeeds = (history.feeds || []).filter(feed => bangladeshDateKey(feed.created_at) === todayKey);
+    const allFeeds = history.feeds || [];
+    renderRainTimes(allFeeds);
+    const todayFeeds = allFeeds.filter(feed => bangladeshDateKey(feed.created_at) === todayKey);
     const temps = todayFeeds.map(feed => Number(feed.field1)).filter(Number.isFinite);
     const humidities = todayFeeds.map(feed => Number(feed.field2)).filter(Number.isFinite);
 
