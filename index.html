@@ -59,6 +59,15 @@ h1 { font-size: clamp(23px, 4vw, 30px); margin: 0 0 8px; }
 .stat strong { font-size: 22px; }
 .warning { color: #ff7373; }
 .normal { color: var(--green); }
+.graph-card {
+  width: min(1010px, 100%); margin: 18px auto 0; padding: 22px;
+  border-radius: 17px; background: var(--card);
+}
+.graph-card h2 { text-align: center; font-size: 17px; margin: 0 0 8px; }
+.graph-note { text-align: center; color: var(--muted); font-size: 12px; margin-bottom: 14px; }
+.graph-wrap { position: relative; height: 300px; width: 100%; }
+#tempChart { width: 100%; height: 100%; display: block; }
+.graph-status { color: var(--muted); text-align: center; font-size: 12px; margin-top: 10px; }
 .rain-card {
   width: min(1010px, 100%); margin: 18px auto 0; padding: 22px;
   border-radius: 17px; background: var(--card); text-align: center;
@@ -121,6 +130,12 @@ footer {
     </article>
   </section>
 
+  <section class="graph-card">
+    <h2>Hourly Average Temperature · Last 24 Hours</h2>
+    <div class="graph-wrap"><canvas id="tempChart" aria-label="Hourly average temperature over the last 24 hours" role="img"></canvas></div>
+    <div class="graph-status" id="graphStatus">Loading hourly temperature history...</div>
+  </section>
+
   <section class="rain-card">
     <h2>Rain Detection</h2>
     <div id="rain">--</div>
@@ -136,11 +151,11 @@ footer {
 
 <footer>
   ESP8266 Weather Station · New sensor records every 5 minutes via ThingSpeak<br>
-  MQ135 displays an experimental raw sensor reading, not a certified gas-safety measurement.
 </footer>
 
 <script>
 const CHANNEL_ID = "3618420";
+const HOURLY_CHANNEL_ID = "3617729";
 const GAS_WARNING_LEVEL = 600;
 const UPDATE_INTERVAL_MS = 300000;
 
@@ -163,6 +178,101 @@ function bangladeshDateKey(dateString) {
   const date = new Date(dateString);
   if (Number.isNaN(date.getTime())) return null;
   return new Date(date.getTime() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+let temperatureChart = null;
+
+function drawTemperatureChart(feeds) {
+  const canvas = document.getElementById("tempChart");
+  const status = document.getElementById("graphStatus");
+  const points = (feeds || [])
+    .map(feed => ({
+      time: new Date(feed.created_at),
+      value: Number(feed.field1)
+    }))
+    .filter(point => !Number.isNaN(point.time.getTime()) && Number.isFinite(point.value))
+    .sort((a, b) => a.time - b.time);
+
+  if (!points.length) {
+    status.textContent = "No hourly temperature records available yet.";
+    if (temperatureChart) { temperatureChart.destroy(); temperatureChart = null; }
+    return;
+  }
+
+  const ctx = canvas.getContext("2d");
+  const width = canvas.clientWidth || 900;
+  const height = canvas.clientHeight || 300;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const pad = { left: 48, right: 16, top: 18, bottom: 42 };
+  const plotW = width - pad.left - pad.right;
+  const plotH = height - pad.top - pad.bottom;
+  const values = points.map(p => p.value);
+  let min = Math.floor(Math.min(...values) - 1);
+  let max = Math.ceil(Math.max(...values) + 1);
+  if (max - min < 2) { min -= 1; max += 1; }
+
+  ctx.font = "11px Arial";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.top + plotH * i / 4;
+    const val = max - (max - min) * i / 4;
+    ctx.strokeStyle = "rgba(170,183,200,0.18)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(width - pad.right, y); ctx.stroke();
+    ctx.fillStyle = "#aab7c8";
+    ctx.fillText(val.toFixed(1) + "°", pad.left - 8, y);
+  }
+
+  const first = points[0].time.getTime();
+  const last = points[points.length - 1].time.getTime();
+  const span = Math.max(1, last - first);
+  const coords = points.map(p => ({
+    x: pad.left + ((p.time.getTime() - first) / span) * plotW,
+    y: pad.top + ((max - p.value) / (max - min)) * plotH
+  }));
+
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 2.5;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  coords.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
+  ctx.stroke();
+
+  ctx.fillStyle = "#fbbf24";
+  coords.forEach(point => { ctx.beginPath(); ctx.arc(point.x, point.y, 2.5, 0, Math.PI * 2); ctx.fill(); });
+
+  ctx.fillStyle = "#aab7c8";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  const labelCount = Math.min(5, points.length);
+  for (let i = 0; i < labelCount; i++) {
+    const index = Math.round(i * (points.length - 1) / Math.max(1, labelCount - 1));
+    const point = points[index];
+    const label = point.time.toLocaleDateString([], { month: "short", day: "numeric" }) + " " +
+      point.time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    ctx.fillText(label, coords[index].x, height - pad.bottom + 12);
+  }
+  status.textContent = `${points.length} hourly average records loaded · Latest: ${points[points.length - 1].value.toFixed(1)} °C`;
+}
+
+async function updateTemperatureChart() {
+  const status = document.getElementById("graphStatus");
+  try {
+    const url = `https://api.thingspeak.com/channels/${HOURLY_CHANNEL_ID}/feeds.json?results=24`;
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const history = await response.json();
+    drawTemperatureChart(history.feeds || []);
+  } catch (error) {
+    status.textContent = "Hourly temperature graph unavailable: " + error.message;
+  }
 }
 
 function displayStat(id, value, suffix, digits) {
@@ -242,7 +352,10 @@ async function updateDashboard() {
   }
 }
 updateDashboard();
+updateTemperatureChart();
 setInterval(updateDashboard, UPDATE_INTERVAL_MS);
+setInterval(updateTemperatureChart, UPDATE_INTERVAL_MS);
+window.addEventListener("resize", updateTemperatureChart);
 </script>
 </body>
 </html>
