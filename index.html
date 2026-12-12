@@ -46,6 +46,17 @@ h1 { font-size: clamp(23px, 4vw, 30px); margin: 0 0 8px; }
 .value { font-size: 24px; font-weight: 700; }
 .unit { color: var(--muted); font-size: 12px; margin-top: 5px; }
 #gasStatus { min-height: 18px; font-size: 13px; }
+.stats {
+  width: min(1010px, 100%); margin: 18px auto 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.stat {
+  background: var(--card); border-radius: 14px; padding: 17px;
+  text-align: center;
+}
+.stat h3 { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
+.stat strong { font-size: 22px; }
 .warning { color: #ff7373; }
 .normal { color: var(--green); }
 .rain-card {
@@ -114,17 +125,24 @@ footer {
     <h2>Rain Detection</h2>
     <div id="rain">--</div>
   </section>
+
+  <section class="stats">
+    <article class="stat"><h3>Today's Maximum Temperature</h3><strong id="maxTemp">--</strong></article>
+    <article class="stat"><h3>Today's Minimum Temperature</h3><strong id="minTemp">--</strong></article>
+    <article class="stat"><h3>Today's Maximum Humidity</h3><strong id="maxHumidity">--</strong></article>
+    <article class="stat"><h3>Today's Minimum Humidity</h3><strong id="minHumidity">--</strong></article>
+  </section>
 </main>
 
 <footer>
-  ESP8266 Weather Station · Hourly cloud records via ThingSpeak<br>
+  ESP8266 Weather Station · New sensor records every 5 minutes via ThingSpeak<br>
   MQ135 displays an experimental raw sensor reading, not a certified gas-safety measurement.
 </footer>
 
 <script>
-const CHANNEL_ID = "3617729";
+const CHANNEL_ID = "3618420";
 const GAS_WARNING_LEVEL = 600;
-const UPDATE_INTERVAL_MS = 30000;
+const UPDATE_INTERVAL_MS = 300000;
 
 function setGauge(id, value, min, max) {
   const fraction = Math.max(0, Math.min(1, (value - min) / (max - min)));
@@ -141,18 +159,31 @@ function showNumber(id, value, digits) {
     Number.isFinite(number) ? number.toFixed(digits) : "--";
 }
 
+function bangladeshDateKey(dateString) {
+  const date = new Date(dateString);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Date(date.getTime() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function displayStat(id, value, suffix, digits) {
+  document.getElementById(id).textContent =
+    Number.isFinite(value) ? value.toFixed(digits) + suffix : "--";
+}
+
 async function updateDashboard() {
   const connection = document.getElementById("connection");
   try {
-    const url = `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds/last.json`;
-    const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
+    const latestUrl = `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds/last.json`;
+    const historyUrl = `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds.json?results=400`;
+    const [latestResponse, historyResponse] = await Promise.all([
+      fetch(latestUrl, { cache: "no-store" }),
+      fetch(historyUrl, { cache: "no-store" })
+    ]);
+    if (!latestResponse.ok || !historyResponse.ok) throw new Error("ThingSpeak request failed");
 
-    const fields = [
-      data.field1, data.field2, data.field3, data.field4,
-      data.field5, data.field6, data.field7
-    ];
+    const data = await latestResponse.json();
+    const history = await historyResponse.json();
+    const fields = [data.field1, data.field2, data.field3, data.field4, data.field5, data.field6, data.field7];
     if (fields.every(value => value === null || value === undefined || value === "")) {
       throw new Error("No channel readings yet");
     }
@@ -185,14 +216,22 @@ async function updateDashboard() {
       gasStatus.className = "normal";
     }
 
-    document.getElementById("rain").textContent =
-      rainDetected ? "RAIN DETECTED" : "NO RAIN";
+    document.getElementById("rain").textContent = rainDetected ? "RAIN DETECTED" : "NO RAIN";
 
     const timestamp = data.created_at ? new Date(data.created_at) : null;
     document.getElementById("updated").textContent =
-      timestamp && !isNaN(timestamp)
-        ? "Last cloud record: " + timestamp.toLocaleString()
-        : "Latest cloud record loaded";
+      timestamp && !isNaN(timestamp) ? "Last cloud record: " + timestamp.toLocaleString() : "Latest cloud record loaded";
+
+    // Compute extrema from today's records using Bangladesh local date (UTC+6).
+    const todayKey = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const todayFeeds = (history.feeds || []).filter(feed => bangladeshDateKey(feed.created_at) === todayKey);
+    const temps = todayFeeds.map(feed => Number(feed.field1)).filter(Number.isFinite);
+    const humidities = todayFeeds.map(feed => Number(feed.field2)).filter(Number.isFinite);
+
+    displayStat("maxTemp", temps.length ? Math.max(...temps) : NaN, " °C", 1);
+    displayStat("minTemp", temps.length ? Math.min(...temps) : NaN, " °C", 1);
+    displayStat("maxHumidity", humidities.length ? Math.max(...humidities) : NaN, " %", 0);
+    displayStat("minHumidity", humidities.length ? Math.min(...humidities) : NaN, " %", 0);
 
     connection.textContent = "CONNECTED TO THINGSPEAK";
     connection.style.color = "var(--green)";
@@ -202,7 +241,6 @@ async function updateDashboard() {
     document.getElementById("updated").textContent = error.message;
   }
 }
-
 updateDashboard();
 setInterval(updateDashboard, UPDATE_INTERVAL_MS);
 </script>
